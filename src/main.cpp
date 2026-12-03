@@ -43,7 +43,16 @@ struct App {
     float split = 0.5f; // before/after divider, 0..1 of the picture
     bool dragging = false;
     RECT picture{};     // where the photo is drawn
+    bool enhancing = false;
+    HBITMAP before = nullptr, after = nullptr;  // screen-sized previews
+    SIZE previewSize{};
 } app;
+
+void DropPreviews() {
+    if (app.before) DeleteObject(app.before);
+    if (app.after) DeleteObject(app.after);
+    app.before = app.after = nullptr;
+}
 
 int S(int v) { return MulDiv(v, app.dpi, 96); }
 
@@ -84,7 +93,9 @@ std::vector<Face>& Faces() { return app.composite.empty() ? app.detected : app.r
 void UpdateControls() {
     const bool has = !app.photo.empty(), done = !app.composite.empty();
     for (int i = 0; i < 3; ++i) EnableWindow(app.buttons[i], !app.busy);
-    EnableWindow(app.buttons[3], has && !app.busy);
+    const bool running = app.busy && app.enhancing;
+    SetWindowTextW(app.buttons[3], running ? L"Cancel" : L"Enhance");
+    EnableWindow(app.buttons[3], running || (has && !app.busy));
     EnableWindow(app.buttons[4], done && !app.busy);
     EnableWindow(app.buttons[5], done && !app.busy);
     const bool sel = done && !app.busy && ListBox_GetCurSel(app.list) >= 0;
@@ -118,6 +129,7 @@ void FillFaceList() {
 void Recomposite() {
     SetCursor(LoadCursorW(nullptr, IDC_WAIT));
     app.composite = Composite(app.result);
+    DropPreviews();
     InvalidateRect(app.wnd, &app.picture, FALSE);
 }
 
@@ -129,6 +141,7 @@ void JoinWorker() {
 void Start(bool enhance) {
     JoinWorker();
     app.busy = true;
+    app.enhancing = enhance;
     app.cancel = false;
     UpdateControls();
     SendMessageW(app.bar, PBM_SETPOS, 0, 0);
@@ -155,6 +168,7 @@ void Start(bool enhance) {
 
 void SetPhoto(Image img) {
     app.photo = std::move(img);
+    DropPreviews();
     app.result = {};
     app.composite = {};
     app.detected.clear();
@@ -248,13 +262,23 @@ void Layout() {
     InvalidateRect(app.wnd, nullptr, TRUE);
 }
 
-void DrawImage(HDC dc, const Image& img, const RECT& dst) {
-    BITMAPINFO bi{};
-    bi.bmiHeader = {sizeof(BITMAPINFOHEADER), img.w, -img.h, 1, 32, BI_RGB};
-    SetStretchBltMode(dc, HALFTONE);
-    SetBrushOrgEx(dc, 0, 0, nullptr);
-    StretchDIBits(dc, dst.left, dst.top, dst.right - dst.left, dst.bottom - dst.top, 0, 0, img.w, img.h,
-                  img.px.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
+// Scales an image once to the on-screen size; repaints then only blit it.
+void DrawPreview(HDC dc, const Image& img, HBITMAP& cache, const RECT& dst) {
+    const int w = dst.right - dst.left, h = dst.bottom - dst.top;
+    HDC mem = CreateCompatibleDC(dc);
+    const bool fresh = !cache;
+    if (fresh) cache = CreateCompatibleBitmap(dc, w, h);
+    HGDIOBJ old = SelectObject(mem, cache);
+    if (fresh) {
+        BITMAPINFO bi{};
+        bi.bmiHeader = {sizeof(BITMAPINFOHEADER), img.w, -img.h, 1, 32, BI_RGB};
+        SetStretchBltMode(mem, HALFTONE);
+        SetBrushOrgEx(mem, 0, 0, nullptr);
+        StretchDIBits(mem, 0, 0, w, h, 0, 0, img.w, img.h, img.px.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
+    }
+    BitBlt(dc, dst.left, dst.top, w, h, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteDC(mem);
 }
 
 void Paint(HDC dc, const RECT& client) {
@@ -279,13 +303,17 @@ void Paint(HDC dc, const RECT& client) {
     p.bottom = p.top + h;
     app.picture = p;
 
-    DrawImage(dc, app.photo, p);
+    if (w != app.previewSize.cx || h != app.previewSize.cy) {
+        DropPreviews();
+        app.previewSize = {w, h};
+    }
+    DrawPreview(dc, app.photo, app.before, p);
     const bool done = !app.composite.empty();
     const int splitX = p.left + int(app.split * w);
     if (done) {
         const int saved = SaveDC(dc);
         IntersectClipRect(dc, splitX, p.top, p.right, p.bottom);
-        DrawImage(dc, app.composite, p);
+        DrawPreview(dc, app.composite, app.after, p);
         RestoreDC(dc, saved);
     }
 
@@ -404,7 +432,10 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         case kPaste: Paste(); break;
         case kDemo: if (!app.busy) Demo(); break;
         case kEnhance:
-            if (!app.busy && !app.photo.empty()) {
+            if (app.busy) {
+                app.cancel = true;
+                if (app.enhancing) SetStatus(L"Cancelling after the current step...");
+            } else if (!app.photo.empty()) {
                 Start(true);
                 Layout();
             }
@@ -412,6 +443,9 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         case kSavePng:
         case kSaveJpg:
             if (!app.busy && !app.composite.empty()) Save(LOWORD(wp) == kSaveJpg);
+            break;
+        case IDCANCEL:
+            if (app.busy && app.enhancing) app.cancel = true;
             break;
         case kBoxes: InvalidateRect(wnd, &app.picture, FALSE); break;
         case kFaceList:
@@ -489,7 +523,10 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             Error(done->error);
             return 0;
         }
-        if (!done->cancelled) {
+        if (done->cancelled) {
+            SetStatus(L"Cancelled.");
+        } else {
+            DropPreviews();
             app.result = std::move(done->result);
             app.composite = std::move(done->composite);
             app.split = 0.5f;
@@ -521,6 +558,7 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_DESTROY:
         app.cancel = true;
+        DropPreviews();
         PostQuitMessage(0);
         return 0;
     }

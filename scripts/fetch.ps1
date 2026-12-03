@@ -31,4 +31,13 @@ Save-Url "$ff/gfpgan_1.4.onnx" "$root\models\gfpgan_1.4.onnx"
 Save-Url "$ff/real_esrgan_x4.onnx" "$root\models\real_esrgan_x4.onnx"
 # Demo portrait: NASA photo (public domain), as shipped with scikit-image.
 Save-Url 'https://raw.githubusercontent.com/scikit-image/scikit-image/v0.24.0/skimage/data/astronaut.png' "$root\assets\demo.png"
+function Test-Hash($file, $hash) {
+    if ((Get-FileHash "$root\$file").Hash -ne $hash) {
+        throw "Checksum mismatch: $file (delete it and run build.bat again)"
+    }
+}
+Test-Hash 'models\yunet.onnx' '8F2383E4DD3CFBB4553EA8718107FC0423210DC964F9F4280604804ED2552FA4'
+Test-Hash 'models\gfpgan_1.4.onnx' 'ACCC4757B26BDB89B32B4D3500D4F79C9DFF97C1DD7C7104BF9DCB95E3311385'
+Test-Hash 'models\real_esrgan_x4.onnx' 'AFA7FA42EED0315A3D7B2A54E79E4E44A672D3C0889C2828C4F84C9AB91EDB0B'
+Test-Hash 'assets\demo.png' '88431CD9653CCD539741B555FB0A46B61558B301D4110412B5BC28B5E3EA6CB5'
 Write-Host 'Dependencies ready.'
