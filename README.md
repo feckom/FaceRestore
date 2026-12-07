@@ -3,6 +3,8 @@
 Native Win32 (C++17) app that restores faces in low-quality photos. Everything runs locally;
 the network is used only by `build.bat` to download dependencies and models.
 
+![FaceRestore: before/after comparison of the demo photo with the detected face](docs/screenshot.png)
+
 ## Use
 - `build.bat` – downloads dependencies/models (about 450 MB) and builds `build\Release\FaceRestore.exe`
 - `run.bat` – builds if needed and starts the app
